@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.3
+
+### 🐛 Bug Fixes
+
+- `ComposePlayerView` 使用 `ContentScale.Inside` 或 `ContentScale.None` 时视频画面被按屏幕密度放大；现在按视频真实像素尺寸缩放显示
+- `ComposePlayerRtsp` 连接无响应地址期间调用 `stop()` 或 `release()` 会等待连接超时导致主线程卡顿；现在立即中断连接并返回
+- 调用 `stop()` 或 `release()` 后 `exceptionFlow` 仍可能收到已取消加载的残留异常并触发自动重试；现在停止或释放后自动忽略残留错误
+
 ## 1.1.2
 
 ### ✨ Improvements
