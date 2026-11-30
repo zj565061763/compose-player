@@ -100,6 +100,7 @@ internal abstract class BaseComposePlayer(
       if (player !== rawPlayer) return
 
       if (events.contains(Player.EVENT_PLAYER_ERROR)) {
+        if (!_isMediaBound) return
         player.playerError?.also { error ->
           syncStates(player, events)
           val exception = error.toComposePlayerException()
@@ -254,6 +255,7 @@ internal abstract class BaseComposePlayer(
       player.seekToDefaultPosition()
     }
 
+    onBeforePrepare()
     player.prepare()
     return player
   }
@@ -284,6 +286,7 @@ internal abstract class BaseComposePlayer(
       }
       player.clearMediaItems()
     }
+    onAfterStop()
     syncStates(null, null)
     notifyPositionChanged()
   }
@@ -401,6 +404,8 @@ internal abstract class BaseComposePlayer(
 
   protected open fun validateEncodedUri(encodedUri: String) {}
   protected open fun onPlayerCreated(player: ExoPlayer) {}
+  protected open fun onBeforePrepare() {}
+  protected open fun onAfterStop() {}
   protected open fun onPlayWhenReadyLost() {}
   protected open fun onPlaybackSuppressionChanged(player: ExoPlayer, reason: Int): Boolean {
     return false

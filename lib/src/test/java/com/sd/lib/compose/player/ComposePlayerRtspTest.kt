@@ -29,8 +29,12 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketAddress
+import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -493,6 +497,101 @@ class ComposePlayerRtspTest {
     assertEquals(2_000, activeSocket?.connectedTimeoutMs)
     assertTrue(activeSocket?.wasClosed == true)
   }
+
+  @Test
+  fun stopAndReleaseAbortBlockingSocketConnectAndIgnoreStaleError() {
+    runTest(mainDispatcherRule.testDispatcher) {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      var blockConnect = true
+      var currentBlockingSocket: BlockingFakeSocket? = null
+      var lastFastSocket: FakeSocket? = null
+      val socketFactory = TimeoutSocketFactory(
+        connectTimeoutMs = 8_000,
+        socketProvider = {
+          if (blockConnect) {
+            BlockingFakeSocket().also { currentBlockingSocket = it }
+          } else {
+            FakeSocket(failOnConnect = false).also { lastFastSocket = it }
+          }
+        },
+      )
+
+      val controller = FakeExoPlayerController()
+      newRtspPlayer(
+        context = context,
+        retryOnErrorInterval = 1_000L,
+        socketFactory = socketFactory,
+        playerProvider = { controller },
+      ).usePlayer { player ->
+        player.setDataSource("rtsp://192.168.1.100:554/live")
+        player.play()
+        runCurrent()
+
+        // 模拟 PlaybackThread 正阻塞在 socket.connect(8000)
+        val connectErrorRef = AtomicReference<Throwable?>(null)
+        val worker = thread {
+          try {
+            socketFactory.createSocket("192.168.1.100", 554)
+          } catch (e: Throwable) {
+            connectErrorRef.set(e)
+          }
+        }
+        val firstSocket = waitForBlockingSocket { currentBlockingSocket }
+        assertTrue(firstSocket.enteredConnectLatch.await(2, TimeUnit.SECONDS))
+
+        // 调用 stop() 应立即关闭正在建连的 Socket 唤醒后台线程，且迟到的旧连接立即失败
+        player.stop()
+        worker.join(2_000)
+        assertFalse(worker.isAlive)
+        assertTrue(firstSocket.wasClosed)
+        assertTrue(connectErrorRef.get() is SocketException)
+
+        blockConnect = false
+        assertThrows(SocketException::class.java) {
+          socketFactory.createSocket("192.168.1.100", 554)
+        }
+        assertTrue(lastFastSocket?.wasClosed == true)
+
+        // 模拟主动 stop() 后底层迟到的残留 EVENT_PLAYER_ERROR，不应污染 exceptionFlow 或触发重试
+        controller.failWith(newTestPlaybackException(cause = SocketException("Socket closed")))
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertNull(player.exceptionFlow.value)
+        assertEquals(1, controller.setMediaItemCount)
+
+        // 再次调用 play() 自动恢复建连门闩，release() 时同样立即打断阻塞中的建连 Socket
+        blockConnect = true
+        currentBlockingSocket = null
+        player.play()
+        runCurrent()
+
+        val releaseConnectErrorRef = AtomicReference<Throwable?>(null)
+        val releaseWorker = thread {
+          try {
+            socketFactory.createSocket("192.168.1.100", 554)
+          } catch (e: Throwable) {
+            releaseConnectErrorRef.set(e)
+          }
+        }
+        val secondSocket = waitForBlockingSocket { currentBlockingSocket }
+        assertTrue(secondSocket.enteredConnectLatch.await(2, TimeUnit.SECONDS))
+
+        player.release()
+        releaseWorker.join(2_000)
+        assertFalse(releaseWorker.isAlive)
+        assertTrue(secondSocket.wasClosed)
+        assertTrue(releaseConnectErrorRef.get() is SocketException)
+
+        // release() 后复用同一播放器实例重新拉流仍可正常建连
+        blockConnect = false
+        player.setDataSource("rtsp://192.168.1.100:554/live")
+        player.play()
+        runCurrent()
+        val reopened = socketFactory.createSocket("192.168.1.100", 554) as FakeSocket
+        assertFalse(reopened.wasClosed)
+      }
+    }
+  }
 }
 
 private class FakeSocket(
@@ -525,6 +624,30 @@ private class FakeSocket(
   }
 }
 
+private class BlockingFakeSocket : Socket() {
+  val enteredConnectLatch = CountDownLatch(1)
+  private val _closeLatch = CountDownLatch(1)
+
+  @Volatile
+  var wasClosed: Boolean = false
+    private set
+
+  override fun connect(endpoint: SocketAddress?, timeout: Int) {
+    enteredConnectLatch.countDown()
+    val closed = _closeLatch.await(timeout.toLong(), TimeUnit.MILLISECONDS)
+    if (closed || wasClosed) {
+      throw SocketException("Socket closed")
+    }
+    throw SocketTimeoutException("connect timed out")
+  }
+
+  override fun close() {
+    wasClosed = true
+    _closeLatch.countDown()
+    super.close()
+  }
+}
+
 private fun newRtspPlayer(
   context: Context,
   retryOnErrorInterval: Long = 5_000L,
@@ -532,6 +655,7 @@ private fun newRtspPlayer(
   stuckRenderedFrameInterval: Long = 5_000L,
   chaseLatency: Long = 200L,
   timeoutMs: Long = 8_000L,
+  socketFactory: TimeoutSocketFactory? = null,
   playerProvider: () -> FakeExoPlayerController,
 ): RtspPlayerImpl {
   return RtspPlayerImpl(
@@ -541,8 +665,18 @@ private fun newRtspPlayer(
     stuckRenderedFrameInterval = stuckRenderedFrameInterval,
     chaseLatency = chaseLatency,
     timeoutMs = timeoutMs,
+    socketFactory = socketFactory,
     playerProvider = { playerProvider().exoPlayer },
   )
+}
+
+private fun waitForBlockingSocket(provider: () -> BlockingFakeSocket?): BlockingFakeSocket {
+  val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+  while (System.nanoTime() < deadline) {
+    provider()?.also { return it }
+    Thread.sleep(5)
+  }
+  throw AssertionError("Timed out waiting for BlockingFakeSocket creation")
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)

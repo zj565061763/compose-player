@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketException
 import javax.net.SocketFactory
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -77,10 +78,11 @@ sealed interface ComposePlayerRtsp : ComposePlayerCore {
     ): ComposePlayerRtsp {
       val appContext = context.applicationContext
       val effectiveTimeoutMs = if (timeoutMs > 0) timeoutMs else RtspMediaSource.DEFAULT_TIMEOUT_MS
+      val socketFactory = TimeoutSocketFactory(effectiveTimeoutMs.toInt())
       val rtspSourceFactory = RtspMediaSource.Factory()
         .setForceUseRtpTcp(forceUseRtpTcp)
         .setTimeoutMs(effectiveTimeoutMs)
-        .setSocketFactory(TimeoutSocketFactory(effectiveTimeoutMs.toInt()))
+        .setSocketFactory(socketFactory)
 
       return RtspPlayerImpl(
         context = appContext,
@@ -89,6 +91,7 @@ sealed interface ComposePlayerRtsp : ComposePlayerCore {
         stuckRenderedFrameInterval = stuckRenderedFrameInterval,
         chaseLatency = chaseLatency,
         timeoutMs = effectiveTimeoutMs,
+        socketFactory = socketFactory,
       ) { ctx ->
         newLivePlayer(
           context = ctx,
@@ -118,6 +121,7 @@ internal class RtspPlayerImpl(
   private val stuckRenderedFrameInterval: Long,
   private val chaseLatency: Long,
   private val timeoutMs: Long,
+  private val socketFactory: TimeoutSocketFactory? = null,
   private val playerProvider: (Context) -> ExoPlayer,
 ) : BaseComposePlayer(
   context = context,
@@ -168,6 +172,14 @@ internal class RtspPlayerImpl(
 
   override fun validateEncodedUri(encodedUri: String) {
     require(isValidRtspUri(encodedUri)) { "Invalid RTSP URI" }
+  }
+
+  override fun onBeforePrepare() {
+    socketFactory?.setConnectEnabled(true)
+  }
+
+  override fun onAfterStop() {
+    socketFactory?.setConnectEnabled(false)
   }
 
   override fun computePlayerState(
@@ -374,11 +386,30 @@ internal class RtspPlayerImpl(
   }
 }
 
-/** 带 TCP 建连超时的 [SocketFactory] */
+/** 带 TCP 建连超时与主动取消能力的 [SocketFactory] */
 internal class TimeoutSocketFactory(
   private val connectTimeoutMs: Int,
   private val socketProvider: () -> Socket = { Socket() },
 ) : SocketFactory() {
+  private val _lock = Any()
+  private val _connectingSockets = mutableSetOf<Socket>()
+  private var _connectEnabled = true
+
+  /** 设置是否允许发起新建连，设为 false 时立即关闭所有正在阻塞建连的 [Socket] */
+  fun setConnectEnabled(enabled: Boolean) {
+    val socketsToClose = synchronized(_lock) {
+      _connectEnabled = enabled
+      if (enabled) {
+        emptyList()
+      } else {
+        _connectingSockets.toList().also { _connectingSockets.clear() }
+      }
+    }
+    socketsToClose.forEach { socket ->
+      runCatching { socket.close() }
+    }
+  }
+
   override fun createSocket(): Socket {
     return socketProvider()
   }
@@ -414,6 +445,13 @@ internal class TimeoutSocketFactory(
     localAddress: InetSocketAddress?,
   ): Socket {
     val socket = socketProvider()
+    synchronized(_lock) {
+      if (!_connectEnabled) {
+        runCatching { socket.close() }
+        throw SocketException("Socket connect cancelled")
+      }
+      _connectingSockets.add(socket)
+    }
     try {
       if (localAddress != null) {
         socket.bind(localAddress)
@@ -423,6 +461,10 @@ internal class TimeoutSocketFactory(
     } catch (e: Throwable) {
       runCatching { socket.close() }
       throw e
+    } finally {
+      synchronized(_lock) {
+        _connectingSockets.remove(socket)
+      }
     }
   }
 }
