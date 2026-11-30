@@ -45,7 +45,7 @@ internal abstract class BaseComposePlayer(
 ) : ComposePlayerCore {
   var exoPlayer by mutableStateOf<ExoPlayer?>(null)
     private set
-  var videoSizeDp by mutableStateOf<Size?>(null)
+  var videoSizePx by mutableStateOf<Size?>(null)
     private set
   var isRenderedFirstFrame by mutableStateOf(false)
     private set
@@ -358,7 +358,7 @@ internal abstract class BaseComposePlayer(
         val videoSize = boundPlayer.videoSize
         if (videoSize.width > 0 && videoSize.height > 0) {
           _videoSizeFlow.value = Pair(videoSize.width, videoSize.height)
-          videoSizeDp = videoSize.toComposeSizeDp()
+          videoSizePx = videoSize.toComposeSizePx()
         } else {
           clearVideoSize()
         }
@@ -386,7 +386,7 @@ internal abstract class BaseComposePlayer(
 
   private fun clearVideoSize() {
     _videoSizeFlow.value = null
-    videoSizeDp = null
+    videoSizePx = null
   }
 
   private fun updateRenderedFirstFrame(rendered: Boolean) {
@@ -422,8 +422,8 @@ internal class PlayerViewToken(
   val onRebind: () -> Unit = {},
 )
 
-/** 将 [VideoSize] 按像素宽高比折算为 Compose 尺寸 */
-private fun VideoSize.toComposeSizeDp(): Size {
+/** 将 [VideoSize] 按像素宽高比折算为像素尺寸 */
+private fun VideoSize.toComposeSizePx(): Size {
   var size = Size(width.toFloat(), height.toFloat())
   val par = pixelWidthHeightRatio
   if (par > 0f) {

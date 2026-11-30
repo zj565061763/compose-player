@@ -108,7 +108,7 @@ class ComposePlayerRtspTest {
         assertEquals(2, controller.setMediaItemCount)
         assertEquals(2, controller.prepareCount)
         assertNull(player.videoSizeFlow.value)
-        assertNull(player.videoSizeDp)
+        assertNull(player.videoSizePx)
 
         controller.updateVideoSize(VideoSize(1280, 720))
         assertEquals(Pair(1280, 720), player.videoSizeFlow.value)

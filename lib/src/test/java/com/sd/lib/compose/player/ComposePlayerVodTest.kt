@@ -176,13 +176,13 @@ class ComposePlayerVodTest {
       assertEquals(ComposePlayerBufferState.Ready, player.bufferStateFlow.value)
       assertEquals(12_000L, player.durationFlow.value)
       assertEquals(Pair(1920, 1080), player.videoSizeFlow.value)
-      assertTrue(player.videoSizeDp == Size(1920f, 1080f))
+      assertTrue(player.videoSizePx == Size(1920f, 1080f))
 
-      // 验证非正方形像素宽高比（pixelWidthHeightRatio）同步折算为 videoSizeDp
+      // 验证非正方形像素宽高比（pixelWidthHeightRatio）同步折算为 videoSizePx
       controller.moveToReady(durationMs = 12_000L, size = VideoSize(1440, 1080, 1.5f))
-      assertTrue(player.videoSizeDp == Size(1440f, 720f))
+      assertTrue(player.videoSizePx == Size(1440f, 720f))
       controller.moveToReady(durationMs = 12_000L, size = VideoSize(1920, 1080, 0.5f))
-      assertTrue(player.videoSizeDp == Size(960f, 1080f))
+      assertTrue(player.videoSizePx == Size(960f, 1080f))
 
       // 播放中调用 prepare 不打断播放
       player.play()
@@ -410,7 +410,7 @@ class ComposePlayerVodTest {
         assertEquals(ComposePlayerState.Idle, observedStateAtError)
         assertEquals(ComposePlayerBufferState.None, observedBufferAtError)
         assertNull(observedSizeAtError)
-        assertNull(player.videoSizeDp)
+        assertNull(player.videoSizePx)
         assertNull(player.durationFlow.value)
         assertNull(player.getDuration())
         assertFalse(observedFirstFrameAtError)
@@ -616,21 +616,21 @@ class ComposePlayerVodTest {
       player.play()
       controller.moveToReady(durationMs = 10_000L, size = VideoSize(1920, 1080))
       assertEquals(Pair(1920, 1080), player.videoSizeFlow.value)
-      assertTrue(player.videoSizeDp == Size(1920f, 1080f))
+      assertTrue(player.videoSizePx == Size(1920f, 1080f))
 
       // 模拟底层渲染器释放完成前 exoPlayer.videoSize 仍残留旧尺寸：切源缓冲阶段保持 null，不回写旧尺寸
       player.setDataSource("https://example.com/portrait.mp4")
       player.play()
       assertEquals(ComposePlayerBufferState.Buffering, player.bufferStateFlow.value)
       assertNull(player.videoSizeFlow.value)
-      assertNull(player.videoSizeDp)
+      assertNull(player.videoSizePx)
 
       // 旧渲染器异步回调 VideoSize.UNKNOWN 后仍为 null，新视频派发尺寸事件后更新为新尺寸
       controller.updateVideoSize(VideoSize.UNKNOWN)
       assertNull(player.videoSizeFlow.value)
       controller.moveToReady(durationMs = 15_000L, size = VideoSize(720, 1280))
       assertEquals(Pair(720, 1280), player.videoSizeFlow.value)
-      assertTrue(player.videoSizeDp == Size(720f, 1280f))
+      assertTrue(player.videoSizePx == Size(720f, 1280f))
     }
   }
 }

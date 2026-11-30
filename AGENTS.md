@@ -39,16 +39,16 @@
 | `PlayerExtTest` | `newMediaAudioAttributes` 默认媒体音频属性构建，以及 `extSetMute`、`extSetSpeed`、`extSetLooping` 的状态同步与幂等去重 |
 | `ComposePlayerCacheTest` | `ComposePlayerCache.create` 非正容量参数校验、`getDefault` 单例复用，以及等价规范目录路径共享同一底层 `SimpleCache` 实例 |
 | `ComposePlayerCoreFlowTest` | `positionFlow` 非正间隔兜底、播放态按需轮询、非播放态挂起、跳转与不连续事件立即发射、重复位置去重，以及 `awaitPlayerState`、`awaitBufferReady`、`awaitRenderedFirstFrame`、`awaitDuration` 挂起等待扩展 |
-| `ComposePlayerVodTest` | `VodPlayerImpl` 延迟初始化与预设属性继承、`setSpeed` 参数校验、空白/重复数据源处理、`prepare` 预加载与 `videoSizeDp` 像素宽高比折算、报错期切换、切源同步起播与防残留视频尺寸回写、`seekTo`/`seekDelta` 裁剪与暂停跳转起播及片尾回退重播、短暂音频抑制与焦点丢失、错误复位与同步重入时序、`BEHIND_LIVE_WINDOW` 恢复、自动重试与鉴权停试、异步 `onEvents` 本帧同步、多视图栈重绑置顶与表面清理、Raw 资源绑定与 `release` 复用 |
+| `ComposePlayerVodTest` | `VodPlayerImpl` 延迟初始化与预设属性继承、`setSpeed` 参数校验、空白/重复数据源处理、`prepare` 预加载与 `videoSizePx` 像素宽高比折算、报错期切换、切源同步起播与防残留视频尺寸回写、`seekTo`/`seekDelta` 裁剪与暂停跳转起播及片尾回退重播、短暂音频抑制与焦点丢失、错误复位与同步重入时序、`BEHIND_LIVE_WINDOW` 恢复、自动重试与鉴权停试、异步 `onEvents` 本帧同步、多视图栈重绑置顶与表面清理、Raw 资源绑定与 `release` 复用 |
 | `ComposePlayerRtspTest` | `RtspPlayerImpl` 协议前置校验、`Idle`/`Playing` 状态流转、流结束重拉与防残留视频尺寸回写、被动失去 `playWhenReady` 停止、短暂音频抑制看门狗启停与延迟超限重拉、连接期放宽阈值与播放期 `StuckPosition`、有效表面 `StuckRenderedFrame`、倍速追帧滞回与最小阈值恢复、重绑重试、鉴权停试、异常同步重入重连，以及 `TimeoutSocketFactory` TCP 建连超时清理与 `stop`/`release` 主动中断阻塞建连 |
 
 ## 内部实现约定
 
 ### 公共宿主基类（`BaseComposePlayer`）
 
-- `exoPlayer`、`videoSizeDp` 与 `isRenderedFirstFrame` 使用 Compose `mutableStateOf` 持有，首次调用 `preparePlayer()` 且数据源校验通过时才创建底层实例，并在 `syncStates` 中仅响应 `EVENT_VIDEO_SIZE_CHANGED` 维护像素宽高比折算尺寸、在绑定新媒体或进入 `STATE_IDLE` 时清空尺寸与首帧标记，供 `ComposePlayerView` 同帧原子感知实例、宽高比与首帧变化并避免切源缓冲期回写旧尺寸。
+- `exoPlayer`、`videoSizePx` 与 `isRenderedFirstFrame` 使用 Compose `mutableStateOf` 持有，首次调用 `preparePlayer()` 且数据源校验通过时才创建底层实例，并在 `syncStates` 中仅响应 `EVENT_VIDEO_SIZE_CHANGED` 维护像素宽高比折算尺寸、在绑定新媒体或进入 `STATE_IDLE` 时清空尺寸与首帧标记，供 `ComposePlayerView` 同帧原子感知实例、宽高比与首帧变化并避免切源缓冲期回写旧尺寸。
 - `mainScope` 基于 `SupervisorJob() + Dispatchers.Main.immediate` 承载主线程错误重试与子类异步任务，`releasePlayer()` 时取消子协程并保持作用域可复用。
-- `composePlayerViewRebindKeyOnResume` 仅在经历过 `onPause` 后恢复 `onResume` 时递增重绑键值，避免首次组合重复重建表面；`ComposePlayerView` 直接读取 `BaseComposePlayer` 的 `isRenderedFirstFrame` 与 `videoSizeDp` 控制表面透明度与源尺寸，并通过 `attachPlayerView`/`detachPlayerView` 维护有序活跃视图令牌栈（`rebindKeyProvider` 变化时重新调用 `attachPlayerView` 将当前视图移至栈顶）：栈顶视图卸载且仍有活跃视图时通知新栈顶重绑接管表面，无活跃视图时在下一帧调用 `clearVideoSurface()` 释放底层视图引用。
+- `composePlayerViewRebindKeyOnResume` 仅在经历过 `onPause` 后恢复 `onResume` 时递增重绑键值，避免首次组合重复重建表面；`ComposePlayerView` 直接读取 `BaseComposePlayer` 的 `isRenderedFirstFrame` 与 `videoSizePx`（以 `Density(1f)` 传入 `resizeWithContentScale`）控制表面透明度与源尺寸，并通过 `attachPlayerView`/`detachPlayerView` 维护有序活跃视图令牌栈（`rebindKeyProvider` 变化时重新调用 `attachPlayerView` 将当前视图移至栈顶）：栈顶视图卸载且仍有活跃视图时通知新栈顶重绑接管表面，无活跃视图时在下一帧调用 `clearVideoSurface()` 释放底层视图引用。
 - `_isMediaBound` 跟踪当前数据源是否已绑定到底层 `ExoPlayer`：点播（`rebindMediaOnIdle = false`）在中途网络报错进入 `Player.STATE_IDLE` 后重试仅调用 `player.prepare()` 保留断点（`playerError` 为 `ERROR_CODE_BEHIND_LIVE_WINDOW` 时在下次 `prepare()` 前调用 `seekToDefaultPosition()`），仅在切换数据源、`stopPlayer()` 或 `releasePlayer()` 后重新绑定媒体项；直播（`rebindMediaOnIdle = true`）每次重连重新调用 `setMediaItem` 由 `RtspMediaSource.Factory` 重建数据源。
 - `startPlayer()` 在底层处于 `Player.STATE_ENDED` 或当前进度已达已知总时长末尾时先执行 `seekTo(0)` 再播放，并立即调用 `syncPlayerState()` 同步本帧状态。
 - `Player.Listener.onEvents` 在单次事件批次末尾通过 `syncStates` 与子类纯计算函数 `computePlayerState` 统一派生缓冲态、视频分辨率、首帧标记与播放态；媒体已解绑（`!_isMediaBound`）时忽略底层迟到的残留错误，发生有效异常时先复位状态并完成子类错误处理，最后发射 `exceptionFlow`，避免瞬态状态矛盾与同步收集器重入被覆盖。

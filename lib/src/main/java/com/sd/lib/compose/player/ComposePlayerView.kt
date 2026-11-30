@@ -17,11 +17,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.unit.Density
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import androidx.media3.ui.compose.modifiers.resizeWithContentScale
+
+private val PIXEL_DENSITY = Density(1f)
 
 /**
  * 播放器视频渲染组件
@@ -69,7 +72,8 @@ fun ComposePlayerView(
           .fillMaxSize()
           .resizeWithContentScale(
             contentScale = contentScale,
-            sourceSizeDp = basePlayer.videoSizeDp,
+            sourceSizeDp = basePlayer.videoSizePx,
+            density = PIXEL_DENSITY,
           )
           .alpha(if (basePlayer.isRenderedFirstFrame) 1f else 0f),
         player = basePlayer.exoPlayer,
